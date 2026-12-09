@@ -8,3 +8,7 @@
 Thumbs.db
 
 package-lock.json
+
+# Live client ledger exports contain PII — keep local only
+fixtures/client-ledger-csv/
+docs/integrity-sheet-compare-*.json

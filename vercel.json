@@ -12,6 +12,9 @@
     }
   ],
   "rewrites": [
-    { "source": "/api/crm", "destination": "/api/crm" }
+    { "source": "/api/crm", "destination": "/api/crm" },
+    { "source": "/api/integrations/claude", "destination": "/api/integrations/claude" },
+    { "source": "/api/integrations/forms", "destination": "/api/integrations/forms" },
+    { "source": "/api/integrations/drive", "destination": "/api/integrations/drive" }
   ]
 }

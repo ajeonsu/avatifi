@@ -1,6 +1,7 @@
 # Hybrid integrations (v1) — Forms / Drive / Claude
 
-**Status:** AJ recommendation for Phase 0.5 — **await boss confirmation** before coding cloud adapters.  
+**Status:** AJ recommendation for Phase 0.5 — **await boss confirmation** before enabling live adapters in prod.  
+**Prep (2026-12-03):** Stub routes landed under `/api/integrations/{claude,forms,drive}` + `api/featureFlags.js`. Claude core mirrors GAS `apiHandle_` (token gate + allowlisted statuses); mutations need `CRM_CLAUDE_API_TOKEN` + Supabase. `putFile` / Forms dual-write / Drive OCR still wait on Script Properties.  
 **Rule:** No production cutover or paid Google/Supabase changes without boss OK.  
 **Related:** Capydo `TSK-01-013`, plan §4 / §6 Phase 3, `ACCESS-REQUEST.md`.
 
@@ -79,7 +80,7 @@ Code stub: `src/config/featureFlags.ts`.
 
 ---
 
-## Adapter sketch (Phase 3 — do not deploy unpaid)
+## Adapter routes (prep — secrets still empty)
 
 ```
 Google Form onFormSubmit  →  Vercel /api/integrations/forms  →  Supabase requests + drive_links
@@ -87,7 +88,15 @@ Claude POST               →  Vercel /api/integrations/claude →  same request
 Drive folder create       →  optional GAS helper OR Drive API service account (needs ownership OK)
 ```
 
-Until IDs/access arrive: use pack mock (`npm run preview:mock`) and `CRM_MOCK=1` on `vercel dev`.
+| Route | Ready without client IDs | Needs from GAS Script Properties |
+|-------|--------------------------|----------------------------------|
+| `POST /api/integrations/claude` | Contract + token gate coded | `API_TOKEN` → `CRM_CLAUDE_API_TOKEN` |
+| `GET/POST /api/integrations/forms` | Status + shape checks | `FORM_ID` / `REC_FORM_ID` |
+| `GET/POST /api/integrations/drive` | Status only | `ROOT_FOLDER_ID` |
+
+Offline check: `npm run test:hybrid`. CSV landing prep: `npm run import:dry-run:fixtures`.
+
+Until IDs/access arrive: use pack mock (`npm run preview:mock`) and preview CRM at https://avatifi.vercel.app/.
 
 ---
 

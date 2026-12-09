@@ -48,7 +48,9 @@ npx vercel --prod=false
 ## 3) Still blocked for full parity
 
 - Spreadsheet export (data migration + integrity)
-- Drive / Forms / Claude hybrid confirm
+- Drive / Forms / Claude hybrid confirm (stub routes: `/api/integrations/claude|forms|drive` — secrets empty until Script Properties)
+- When sheet CSV folder arrives: `npm run import:dry-run -- <folder> --all` then `integrity:sheets`
+- Ready (await boss OK): `CRM_IMPORT_APPLY=1 npm run import:apply -- fixtures/client-ledger-csv --all --apply` then re-run `integrity:sheets` (dates/numbers already coerced in mapper)
 - Boss OK before production cutover
 
 ## Local without cloud
