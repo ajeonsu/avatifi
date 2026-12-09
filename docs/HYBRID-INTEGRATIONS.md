@@ -105,3 +105,13 @@ Until IDs/access arrive: use pack mock (`npm run preview:mock`) and preview CRM 
 1. Approve **hybrid v1** (yes/no). If no → re-estimate full Forms/Drive/Claude cut (+buffer).  
 2. Provide items in `ACCESS-REQUEST.md` (sheet export, Drive/Form IDs, Claude notes, Vercel/Supabase owner).  
 3. Confirm OCR: defer vs include in preview scope.
+
+## Live evidence (2026-12-09)
+
+Production deploy `9c215a1` on https://avatifi.vercel.app/:
+
+- `GET /api/integrations/forms` → `wired:true` / `ready:true` (formId + recFormId + supabase)
+- `GET /api/integrations/drive` → `wired:true` / `ready:true` (rootFolderId + supabase)
+- `POST /api/integrations/claude` `{action:ping,token}` → `ok:true`, `requests:251`
+- Still GAS until approved: Forms `onFormSubmit` dual-write, Drive `putFile` / OCR, prod cutover
+
