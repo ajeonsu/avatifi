@@ -6,8 +6,21 @@ const crypto = require('crypto');
 const sb = require('./supabaseClient');
 const { rowToCamel, rowsToCamel } = require('./fieldMap');
 
-const ROLES = ['管理', 'FS', '制作'];
-const CATS = ['見込み', '受注', '失注', '無効', '協業'];
+const {
+  CRM_ROLES,
+  CRM_CATS,
+  CRM_RULE_HEADERS,
+  CRM_DEFAULT_SOURCES,
+  CRM_DEFAULT_RESULTS,
+  DEFAULT_COSTS,
+  DEFAULT_PRICES,
+  ruleRowToArray,
+  ruleArrayToDb,
+  normalizeServices,
+} = require('./crmDefs');
+
+const ROLES = CRM_ROLES;
+const CATS = CRM_CATS;
 
 async function safeSelect(table, query) {
   try {
@@ -277,24 +290,65 @@ async function appCardUpload(user, files, opts) {
 }
 
 async function enrichSettings(base) {
-  const [sources, services, results, prices, costs, sales, company] = await Promise.all([
-    getSetting('sources', base.sources || []),
-    getSetting('services', base.services || []),
-    getSetting('results', base.results || []),
-    getSetting('prices', base.prices || []),
-    getSetting('costs', base.costs || []),
-    getSetting('sales', base.sales || []),
-    getSetting('company', base.company || []),
+  const [sources, services, results, prices, costs, sales, company, options] = await Promise.all([
+    getSetting('sources', null),
+    getSetting('services', null),
+    getSetting('results', null),
+    getSetting('prices', null),
+    getSetting('costs', null),
+    getSetting('sales', null),
+    getSetting('company', null),
+    getSetting('options', null),
   ]);
   const holidays = await safeSelect('holidays', 'select=day&limit=5000');
+  const normRules = (Array.isArray(base.rules) ? base.rules : []).map(ruleRowToArray);
+  const normServices = normalizeServices(Array.isArray(services) && services.length ? services : base.services);
+  const normSources =
+    Array.isArray(sources) && sources.length
+      ? sources.map((x) => String(x || '').trim()).filter(Boolean)
+      : Array.isArray(base.sources) && base.sources.length
+      ? base.sources
+      : CRM_DEFAULT_SOURCES.slice();
+  const normResults =
+    Array.isArray(results) && results.length
+      ? results
+          .map((r) => ({ name: String(r.name || '').trim(), cat: String(r.cat || '').trim() }))
+          .filter((r) => r.name)
+      : Array.isArray(base.results) && base.results.length
+      ? base.results
+      : CRM_DEFAULT_RESULTS.map((x) => Object.assign({}, x));
+  const normPrices =
+    Array.isArray(prices) && prices.length ? prices : DEFAULT_PRICES.map((x) => x.slice());
+  const normCosts =
+    Array.isArray(costs) && costs.length ? costs : DEFAULT_COSTS.map((x) => x.slice());
+  const normSales = Array.isArray(sales)
+    ? sales
+        .map((s) =>
+          Array.isArray(s)
+            ? { name: String(s[0] || '').trim(), link: String(s[1] || '') }
+            : { name: String((s && s.name) || '').trim(), link: String((s && s.link) || '') }
+        )
+        .filter((s) => s.name)
+    : [];
+  const normCompany = Array.isArray(company) ? company.map((d) => String(d || '').slice(0, 10)).filter(Boolean) : [];
+  const appUrl =
+    (options && typeof options === 'object' && options.appUrl) ||
+    base.url ||
+    'https://avatifi.vercel.app/';
+
   return Object.assign({}, base, {
-    sources: Array.isArray(sources) ? sources : base.sources,
-    services: Array.isArray(services) ? services : base.services,
-    results: Array.isArray(results) ? results : base.results,
-    prices: Array.isArray(prices) ? prices : [],
-    costs: Array.isArray(costs) ? costs : [],
-    sales: Array.isArray(sales) ? sales : [],
-    company: Array.isArray(company) ? company : [],
+    sources: normSources,
+    services: normServices,
+    results: normResults,
+    rules: normRules,
+    ruleHeaders: CRM_RULE_HEADERS,
+    cats: CRM_CATS,
+    roles: CRM_ROLES,
+    url: appUrl,
+    prices: normPrices,
+    costs: normCosts,
+    sales: normSales,
+    company: normCompany,
     holidays: holidays.length || base.holidays || 0,
   });
 }
@@ -336,7 +390,7 @@ async function appSettingsSave(user, part, rows, appSettings) {
   } else if (part === 'services') {
     await putSetting(
       'services',
-      clean.map((r) => [String(r[0]).trim(), !!r[1]]),
+      clean.map((r) => ({ name: String(r[0]).trim(), production: !!r[1] })),
       user.name
     );
   } else if (part === 'sources') {
@@ -355,16 +409,12 @@ async function appSettingsSave(user, part, rows, appSettings) {
       user.name
     );
   } else if (part === 'rules') {
-    // Replace payment_rules roughly: clear + insert note/method from first cols
     const old = await safeSelect('payment_rules', 'select=id&limit=500');
     for (const r of old) await sb.del('payment_rules', `id=eq.${r.id}`);
     if (clean.length) {
       await sb.insert(
         'payment_rules',
-        clean.map((r) => ({
-          method: String(r[0] || '').trim(),
-          note: String(r[r.length - 1] || '').trim(),
-        }))
+        clean.map((r) => ruleArrayToDb(r))
       );
     }
   } else if (part === 'prices') {

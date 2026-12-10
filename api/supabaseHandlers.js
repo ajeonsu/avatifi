@@ -11,6 +11,8 @@ const { rowToCamel, rowsToCamel, patchToSnake, paymentToUi } = require('./fieldM
 const analytics = require('./analyticsHandlers');
 const settings = require('./settingsHandlers');
 const { buildAutoTasks } = require('./autoTasks');
+const crmDefs = require('./crmDefs');
+const paymentSchedule = require('./paymentSchedule');
 
 async function safeSelect(table, query) {
   try {
@@ -154,7 +156,118 @@ function historyDiffItems(beforeCamel, changes) {
   return items;
 }
 
+async function loadRuntimeSettings() {
+  const [services, sources, results, prices, costs, sales, options, rules, users, agencies] = await Promise.all([
+    settings.getSetting('services', null),
+    settings.getSetting('sources', null),
+    settings.getSetting('results', null),
+    settings.getSetting('prices', null),
+    settings.getSetting('costs', null),
+    settings.getSetting('sales', null),
+    settings.getSetting('options', null),
+    safeSelect('payment_rules', 'select=*&order=id.asc&limit=200'),
+    safeSelect('app_users', 'select=name,roles,active&order=name.asc&limit=500'),
+    safeSelect('agencies', 'select=name&order=name.asc&limit=500'),
+  ]);
+  const normServices = crmDefs.normalizeServices(services);
+  const normSources =
+    Array.isArray(sources) && sources.length
+      ? sources.map((x) => String(x || '').trim()).filter(Boolean)
+      : crmDefs.CRM_DEFAULT_SOURCES.slice();
+  const normResults =
+    Array.isArray(results) && results.length
+      ? results
+          .map((r) => ({ name: String(r.name || '').trim(), cat: String(r.cat || '').trim() }))
+          .filter((r) => r.name)
+      : crmDefs.CRM_DEFAULT_RESULTS.map((x) => Object.assign({}, x));
+  const normPrices = Array.isArray(prices) && prices.length ? prices : crmDefs.DEFAULT_PRICES.map((x) => x.slice());
+  const normCosts = Array.isArray(costs) && costs.length ? costs : crmDefs.DEFAULT_COSTS.map((x) => x.slice());
+  const normSales = Array.isArray(sales)
+    ? sales
+        .map((s) =>
+          Array.isArray(s)
+            ? { name: String(s[0] || '').trim(), link: String(s[1] || '') }
+            : { name: String((s && s.name) || '').trim(), link: String((s && s.link) || '') }
+        )
+        .filter((s) => s.name)
+    : [];
+  const opts = options && typeof options === 'object' ? options : {};
+  return {
+    services: normServices,
+    sources: normSources,
+    results: normResults,
+    prices: normPrices,
+    costs: normCosts,
+    sales: normSales,
+    options: opts,
+    rules,
+    users,
+    agencies,
+  };
+}
+
 async function appBoot(user) {
+  const rs = await loadRuntimeSettings();
+  const lists = {};
+  Object.keys(crmDefs.CRM_FIXED_LISTS).forEach((k) => {
+    lists[k] = crmDefs.CRM_FIXED_LISTS[k].slice();
+  });
+  lists['サービス'] = rs.services.map((s) => s.name);
+  lists['経路'] = rs.sources.slice();
+  lists['商談結果'] = rs.results.map((r) => r.name);
+  const methods = [];
+  rs.rules.forEach((r) => {
+    const m = String(r.method || '').trim();
+    if (m && methods.indexOf(m) < 0) methods.push(m);
+  });
+  lists['支払い方法'] = methods.concat(['なし']);
+  lists['プランの本数'] = crmDefs.PLAN_CHOICES.slice();
+  lists['契約状態'] = crmDefs.CONTRACT_STATES.slice();
+  lists['声の作り方'] = crmDefs.VOICE_OPTIONS.slice();
+  lists['プランの種類'] = crmDefs.PLAN_KINDS.slice();
+  lists['連絡の手段'] = crmDefs.CONTACT_CHOICES.slice();
+  lists['自動編集の本数'] = crmDefs.AUTO_CHOICES.slice();
+  lists['代理店の状態'] = crmDefs.AGENCY_STATES.slice();
+  lists['依頼の状態'] = crmDefs.REQ_STATUSES.slice();
+  lists['代理店'] = rs.agencies.map((a) => String(a.name || '').trim()).filter(Boolean);
+
+  const people = [];
+  const staff = [];
+  rs.users.forEach((u) => {
+    if (!u || !u.name || !u.active) return;
+    const n = String(u.name).trim();
+    if (!n || n === 'preview') return;
+    if (staff.indexOf(n) < 0) staff.push(n);
+    const roles = Array.isArray(u.roles) ? u.roles : [];
+    const prodOnly = roles.length > 0 && roles.every((r) => r === '制作');
+    if (!prodOnly && people.indexOf(n) < 0) people.push(n);
+  });
+  rs.sales.forEach((s) => {
+    if (people.indexOf(s.name) < 0) people.push(s.name);
+    if (staff.indexOf(s.name) < 0) staff.push(s.name);
+  });
+  if (!people.length && user && user.name) people.push(user.name);
+  lists['人'] = people;
+  lists['社内'] = staff;
+
+  const cats = {};
+  rs.results.forEach((r) => {
+    cats[r.name] = r.cat;
+  });
+
+  const costVal = (idx, def) => {
+    const v = rs.costs[idx] && rs.costs[idx][1] !== '' && rs.costs[idx][1] != null ? Number(rs.costs[idx][1]) : def;
+    return Number.isNaN(v) ? def : v;
+  };
+  const salesHit = rs.sales.find((s) => s.name === user.name);
+  const formLink =
+    (salesHit && salesHit.link) ||
+    (rs.sales[0] && rs.sales[0].link) ||
+    (process.env.CRM_FORM_ID ? `https://docs.google.com/forms/d/${process.env.CRM_FORM_ID}/viewform` : '');
+  const ledgerUrl = process.env.CRM_SPREADSHEET_ID
+    ? `https://docs.google.com/spreadsheets/d/${process.env.CRM_SPREADSHEET_ID}/edit`
+    : '';
+
   return {
     user: {
       name: user.name,
@@ -162,14 +275,27 @@ async function appBoot(user) {
       admin: user.admin,
       prodOnly: user.prodOnly,
     },
-    lists: BOOT_LISTS,
-    stages: STAGES,
-    cats: BOOT_CATS,
-    fields: BOOT_FIELDS,
+    lists,
+    stages: crmDefs.CRM_STAGES,
+    cats,
+    fields: {
+      deal: crmDefs.CRM_DEAL_FIELDS,
+      camp: crmDefs.CRM_CAMP_FIELDS,
+      agency: crmDefs.CRM_AGENCY_FIELDS,
+      cust: crmDefs.CRM_CUST_FIELDS,
+      req: crmDefs.CRM_REQ_FIELDS,
+      people: crmDefs.CRM_PEOPLE_FIELDS,
+      card: crmDefs.CRM_CARD_FIELDS,
+    },
     today: todayYmd(),
-    formLink: '',
-    ledgerUrl: '',
-    options: { kpiMonths: 3, recordStart: '2026-01', idleWarn: 30, idleLate: 60 },
+    formLink,
+    ledgerUrl,
+    options: {
+      kpiMonths: Number(rs.options.kpiMonths) || 3,
+      recordStart: String(rs.options.recordStart || '2026-11').slice(0, 7),
+      idleWarn: costVal(2, 7),
+      idleLate: costVal(3, 14),
+    },
     meta: { backend: 'supabase', project: 'qxzftftbvgysgzhqgfoz' },
   };
 }
@@ -528,35 +654,28 @@ async function appTaskDelete(user, id) {
 async function appPayments(_user, fromYm, toYm) {
   const from = String(fromYm || ymNow()).trim();
   const to = String(toYm || from).trim();
-  // Filter by due_date month range when dates look like YYYY-MM
-  let query = 'select=*&order=due_date.asc.nullslast&limit=5000';
-  if (/^\d{4}-\d{2}$/.test(from) && /^\d{4}-\d{2}$/.test(to)) {
-    const fromDay = `${from}-01`;
-    const [ty, tm] = to.split('-').map(Number);
-    const last = new Date(ty, tm, 0);
-    const toDay = `${to}-${String(last.getDate()).padStart(2, '0')}`;
-    query = `due_date=gte.${fromDay}&due_date=lte.${toDay}&select=*&order=due_date.asc&limit=5000`;
-  }
-  let rows = [];
-  try {
-    rows = await sb.select('payments', query);
-  } catch {
-    rows = await sb.select('payments', 'select=*&limit=5000');
-  }
-  const ui = (Array.isArray(rows) ? rows : []).map(paymentToUi);
-  const amount = ui.reduce((a, p) => a + Number(p.amount || 0), 0);
-  let rules = [];
-  try {
-    const rr = await sb.select('payment_rules', 'select=method,note&limit=100');
-    rules = (Array.isArray(rr) ? rr : []).map((r) => ({ method: r.method, note: r.note || '' }));
-  } catch {
-    rules = [];
-  }
-  return {
-    rows: ui,
-    summary: { count: ui.length, amount },
-    rules,
-  };
+  const [custsRaw, payRaw, rulesRaw, holidaysRaw, servicesRaw, pricesRaw, optionsRaw] = await Promise.all([
+    safeSelect('customers', 'select=*&limit=5000'),
+    safeSelect('payments', 'select=*&limit=5000'),
+    safeSelect('payment_rules', 'select=*&order=id.asc&limit=200'),
+    safeSelect('holidays', 'select=day&limit=5000'),
+    settings.getSetting('services', null),
+    settings.getSetting('prices', null),
+    settings.getSetting('options', null),
+  ]);
+  const opts = optionsRaw && typeof optionsRaw === 'object' ? optionsRaw : {};
+  return paymentSchedule.computePayments({
+    custs: rowsToCamel(custsRaw),
+    rulesRaw,
+    holidaysRaw,
+    payOverrides: payRaw.map(paymentToUi),
+    servicesRaw,
+    pricesRaw,
+    recordStartYm: opts.recordStart || '2026-11',
+    fromYm: from,
+    toYm: to,
+    todayYmd: todayYmd(),
+  });
 }
 
 function payStatusFromFlags(ok, ng) {
@@ -888,7 +1007,11 @@ async function appGoals(user, ym) {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('月は 2026-11 の形で');
   const { from, to, y, m } = monthBounds(month);
   const NONE = '（リード元なし）';
-  const sources = BOOT_LISTS.経路 || [];
+  const savedSources = await settings.getSetting('sources', null);
+  const sources =
+    Array.isArray(savedSources) && savedSources.length
+      ? savedSources
+      : crmDefs.CRM_DEFAULT_SOURCES;
 
   const [core, targets] = await Promise.all([loadCoreTables(), loadKpiTargets(month)]);
   const deals = core.deals;
@@ -1112,38 +1235,31 @@ async function appKpiTargets(user, ym, person, rows) {
 
 async function appSettings(user) {
   if (!user.admin) throw new Error('設定は管理の人だけが開けます');
-  const users = await sb.select('app_users', 'select=name,roles,active&order=name.asc&limit=500');
-  let holidays = [];
-  try {
-    holidays = await sb.select('holidays', 'select=day&limit=5000');
-  } catch {
-    holidays = [];
-  }
-  let rules = [];
-  try {
-    rules = await sb.select('payment_rules', 'select=*&limit=100');
-  } catch {
-    rules = [];
-  }
+  const [users, holidays, rules] = await Promise.all([
+    safeSelect('app_users', 'select=name,roles,active,key_issued_at&order=name.asc&limit=500'),
+    safeSelect('holidays', 'select=day&limit=5000'),
+    safeSelect('payment_rules', 'select=*&order=id.asc&limit=200'),
+  ]);
   const base = {
-    users: (Array.isArray(users) ? users : []).map((u) => ({
+    users: users.map((u) => ({
       name: u.name,
       roles: Array.isArray(u.roles) ? u.roles : [],
       active: !!u.active,
+      issued: u.key_issued_at ? String(u.key_issued_at).slice(0, 10) : '',
     })),
-    services: (BOOT_LISTS.サービス || []).map((s) => [s, true]),
-    sources: BOOT_LISTS.経路 || [],
-    results: Object.keys(BOOT_CATS).map((name) => ({ name, cat: BOOT_CATS[name] })),
-    rules: Array.isArray(rules) ? rules : [],
-    ruleHeaders: [],
-    cats: ['見込み', '受注', '失注', '無効', '協業'],
-    roles: ['管理', 'FS', '制作'],
-    url: '',
-    prices: [],
-    costs: [],
+    services: crmDefs.CRM_DEFAULT_SERVICES.map((s) => Object.assign({}, s)),
+    sources: crmDefs.CRM_DEFAULT_SOURCES.slice(),
+    results: crmDefs.CRM_DEFAULT_RESULTS.map((r) => Object.assign({}, r)),
+    rules: rules.map(crmDefs.ruleRowToArray),
+    ruleHeaders: crmDefs.CRM_RULE_HEADERS,
+    cats: crmDefs.CRM_CATS,
+    roles: crmDefs.CRM_ROLES,
+    url: 'https://avatifi.vercel.app/',
+    prices: crmDefs.DEFAULT_PRICES.map((x) => x.slice()),
+    costs: crmDefs.DEFAULT_COSTS.map((x) => x.slice()),
     sales: [],
     company: [],
-    holidays: Array.isArray(holidays) ? holidays.length : 0,
+    holidays: holidays.length,
     meta: { backend: 'supabase' },
   };
   return settings.enrichSettings(base);
@@ -1252,11 +1368,17 @@ async function dispatchSupabase(fn, args) {
       });
     }
     case 'appRevenue': {
-      const core = await loadCoreTables();
+      const [core, costs, prices] = await Promise.all([
+        loadCoreTables(),
+        settings.getSetting('costs', crmDefs.DEFAULT_COSTS),
+        settings.getSetting('prices', crmDefs.DEFAULT_PRICES),
+      ]);
       return analytics.appRevenue({
         custs: core.custs,
         reqs: core.reqs,
         plans: core.plans,
+        costs,
+        prices,
         fromYm: rest[0],
         toYm: rest[1],
       });
@@ -1282,8 +1404,11 @@ async function dispatchSupabase(fn, args) {
       return { ok: true };
     }
     case 'appChurn': {
-      const core = await loadCoreTables();
-      return analytics.appChurn({ custs: core.custs, reqs: core.reqs, fromYm: rest[0], toYm: rest[1] });
+      const [core, costs] = await Promise.all([
+        loadCoreTables(),
+        settings.getSetting('costs', crmDefs.DEFAULT_COSTS),
+      ]);
+      return analytics.appChurn({ custs: core.custs, reqs: core.reqs, costs, fromYm: rest[0], toYm: rest[1] });
     }
     case 'appCustomerActivity': {
       const core = await loadCoreTables();
@@ -1305,10 +1430,38 @@ async function dispatchSupabase(fn, args) {
       });
     }
     case 'appFeePayouts': {
-      const core = await loadCoreTables();
+      if (!user.admin) throw new Error('代理店フィーは「管理」の役割の人だけが見られます');
+      const [core, rulesRaw, holidaysRaw, servicesRaw, pricesRaw, optionsRaw] = await Promise.all([
+        loadCoreTables(),
+        safeSelect('payment_rules', 'select=*&order=id.asc&limit=200'),
+        safeSelect('holidays', 'select=day&limit=5000'),
+        settings.getSetting('services', null),
+        settings.getSetting('prices', crmDefs.DEFAULT_PRICES),
+        settings.getSetting('options', null),
+      ]);
+      const opts = optionsRaw && typeof optionsRaw === 'object' ? optionsRaw : {};
+      const nowYm = ymNow();
+      const wideFrom = analytics.addYm(nowYm, -18);
+      const wideTo = analytics.addYm(nowYm, 3);
+      const sched = paymentSchedule.computePayments({
+        custs: core.custs,
+        rulesRaw,
+        holidaysRaw,
+        payOverrides: core.pays,
+        servicesRaw,
+        pricesRaw,
+        recordStartYm: opts.recordStart || '2026-11',
+        fromYm: wideFrom,
+        toYm: wideTo,
+        todayYmd: todayYmd(),
+      });
       return analytics.appFeePayouts({
         agencies: core.agencies,
+        custs: core.custs,
         feeRows: core.feeRows,
+        scheduledPays: sched.rows,
+        prices: pricesRaw,
+        recordStartYm: opts.recordStart || '2026-11',
         month: rest[0],
         fromYm: rest[1],
         toYm: rest[2],
@@ -1355,11 +1508,15 @@ async function dispatchSupabase(fn, args) {
       return { ok: true };
     }
     case 'appReferrals': {
-      const core = await loadCoreTables();
+      const [core, prices] = await Promise.all([
+        loadCoreTables(),
+        settings.getSetting('prices', crmDefs.DEFAULT_PRICES),
+      ]);
       return analytics.appReferrals({
         custs: core.custs,
         reqs: core.reqs,
         agencies: core.agencies,
+        prices,
       });
     }
     case 'appSettings':
