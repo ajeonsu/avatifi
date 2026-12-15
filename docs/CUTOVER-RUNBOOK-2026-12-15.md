@@ -19,7 +19,7 @@
 | # | Blocker | Why it matters | Owner |
 |---|---------|----------------|-------|
 | 1 | No Netlify auth token in this environment | Cannot upload `cutover/index.html` to `timely-semolina-d5343e` from here | Need Netlify access or client upload |
-| 2 | Forms dual-write not live in GAS | Client chose **B**. Vercel apply route is coded (`formsCore.js`); still need paste `gas/dualWriteForms.gs` + patch `onFormSubmit` on script `1GiexHw…`, then smoke one form | Apps Script editor |
+| 2 | ~~Forms dual-write~~ | **Cleared 2026-12-15** — helpers in live `コード.gs`; `dualWritePing` 200 + `dualWriteApply`; onFormSubmit posts row after Sheet write | — |
 | 3 | Ledger CSV last exported **2026-12-04** | Data may have drifted since then | Re-export true sheet before flip |
 | 4 | RLS still off | Preview grants; acceptable for cutover only with boss OK | Optional harden after |
 

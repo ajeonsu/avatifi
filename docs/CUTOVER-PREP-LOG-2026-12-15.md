@@ -42,8 +42,8 @@
 
 | Item | Status |
 |------|--------|
-| Forms dual-write (D3) | **Client chose B** — Vercel apply path coded; **GAS paste + deploy still required** before flip |
-| Freeze window (D4) | Client OK to freeze today if we say go — need concrete start time (JP) |
+| Forms dual-write (D3) | **Done pre-freeze** — Vercel apply live (`dualWriteApply:true`); GAS `onFormSubmit`/`onRecordingSubmit_` patched + UrlFetch OAuth; `dualWritePing` → HTTP 200 |
+| Freeze window (D4) | **Ready to ask client** — pick 1–2h JP slot; then final sync + flip |
 | Hand new links to team | Ready — send via secure channel on flip day |
 | Live flip announcement | Not done |
 
