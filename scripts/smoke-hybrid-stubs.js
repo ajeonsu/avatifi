@@ -7,6 +7,7 @@ const assert = require('assert');
 const { handleClaudeBody, CLAUDE_STATUSES } = require('../api/integrations/claudeCore');
 const { discoverJobs, normalizeCell, toDateYmd } = require('./lib/csvImport');
 const { loadFeatureFlags } = require('../api/featureFlags');
+const { normalizeRequestRow, waitingFor } = require('../api/integrations/formsCore');
 
 async function testClaudeContract() {
   const noToken = await handleClaudeBody({ action: 'ping', token: 'x' }, {});
@@ -57,14 +58,31 @@ function testCsvFixtures() {
   assert.strictEqual(normalizeCell('deal', 'lead_date', '2026-11-04 00:00:00').value, '2026-11-04');
 }
 
+function testFormsNormalize() {
+  assert.strictEqual(waitingFor('受付'), '制作');
+  assert.strictEqual(waitingFor('上限超過'), '営業');
+  const row = normalizeRequestRow({
+    id: 'テスト社-001',
+    cust: 'テスト社',
+    status: '受付',
+    theme: 'dual-write smoke',
+  });
+  assert.ok(row);
+  assert.strictEqual(row.id, 'テスト社-001');
+  assert.strictEqual(row.waiting, '制作');
+  assert.strictEqual(row.revisions, '0');
+  assert.strictEqual(normalizeRequestRow({}), null);
+}
+
 async function main() {
   testFlags();
   testCsvFixtures();
+  testFormsNormalize();
   await testClaudeContract();
   console.log(JSON.stringify({
     ok: true,
-    checks: ['featureFlags', 'csvFixtures', 'claudeContract'],
-    note: 'Hybrid routes ready as stubs; Claude mutates only when CRM_CLAUDE_API_TOKEN + Supabase set',
+    checks: ['featureFlags', 'csvFixtures', 'formsNormalize', 'claudeContract'],
+    note: 'Forms POST apply needs body.row; Claude mutates only when CRM_CLAUDE_API_TOKEN + Supabase set',
   }, null, 2));
 }
 

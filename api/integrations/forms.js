@@ -1,10 +1,9 @@
 /**
- * Vercel route: POST /api/integrations/forms
- * Stub for Google Form → Supabase dual-write (v1 hybrid).
- * Live wiring needs FORM_ID / REC_FORM_ID (+ optional webhook secret) from Apps Script.
+ * Vercel route: GET/POST /api/integrations/forms
+ * Dual-write: Google Form onFormSubmit (GAS) → this route → Supabase requests.
  *
- * Expected body (draft — finalize when GAS onFormSubmit adapter is pointed here):
- *   { secret?, formId, kind: 'request'|'recording', answers: { ... } }
+ * POST body:
+ *   { secret?, formId, kind: 'request'|'recording', row?: {...}, requestId?, memo? }
  */
 const {
   loadFeatureFlags,
@@ -12,6 +11,7 @@ const {
   formId,
   recFormId,
 } = require('../featureFlags');
+const { handleFormsPost } = require('./formsCore');
 
 function readBody(req) {
   if (req.body == null) return {};
@@ -54,6 +54,7 @@ module.exports = async function handler(req, res) {
       hybridForms: flags.hybridForms,
       wired,
       ready: wired && envStatus.supabase,
+      dualWriteApply: true,
       env: {
         formId: envStatus.formId,
         recFormId: envStatus.recFormId,
@@ -61,7 +62,7 @@ module.exports = async function handler(req, res) {
         supabase: envStatus.supabase,
       },
       note: wired
-        ? 'Form IDs configured. Keep Google Forms on GAS for v1; point onFormSubmit dual-write here when ready.'
+        ? 'Form IDs configured. POST body.row from GAS onFormSubmit to dual-write into Supabase.'
         : 'Set CRM_FORM_ID / CRM_REC_FORM_ID from Apps Script Script Properties.',
     });
   }
@@ -94,7 +95,6 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  // IDs present but dual-write mapper not finished — accept shape checks only.
   const kind = String(body.kind || '').trim() || 'request';
   const incomingFormId = String(body.formId || '').trim();
   if (incomingFormId) {
@@ -108,19 +108,6 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  // Accept webhook payload shape; dual-write insert lands when GAS onFormSubmit posts here.
-  // Until then, acknowledge configured IDs without inventing request rows from partial answers.
-  return sendJson(res, 202, {
-    ok: true,
-    accepted: true,
-    applied: false,
-    message: 'Form webhook accepted (IDs OK). Dual-write apply waits for GAS onFormSubmit → this route.',
-    meta: {
-      kind,
-      formIdMatched: !!incomingFormId || !incomingFormId,
-      answersKeys: body.answers && typeof body.answers === 'object' ? Object.keys(body.answers).length : 0,
-      configuredForm: !!configuredForm,
-      configuredRec: !!configuredRec,
-    },
-  });
+  const result = await handleFormsPost(body);
+  return sendJson(res, result.http, result.payload);
 };
