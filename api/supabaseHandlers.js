@@ -13,6 +13,8 @@ const settings = require('./settingsHandlers');
 const { buildAutoTasks } = require('./autoTasks');
 const crmDefs = require('./crmDefs');
 const paymentSchedule = require('./paymentSchedule');
+const contractTerms = require('./contractTerms');
+const { linkWonDeal, customerName: dealCustomerName } = require('./linkDealCustomer');
 
 async function safeSelect(table, query) {
   try {
@@ -400,6 +402,14 @@ async function appHome(user, mineOnly) {
       custs
         .filter((c) => c.state === '解約予定' && me(c.cs || c.sales))
         .sort((a, b) => String(a.end).localeCompare(String(b.end)))
+        .map((c) => {
+          const dates = contractTerms.cancelDisplayDates(c, today);
+          return Object.assign({}, c, {
+            lastServiceDate: dates.lastServiceDate || c.end || '',
+            finalPaymentDate: dates.finalPaymentDate || '',
+            noticeDeadline: dates.noticeDeadline || '',
+          });
+        })
     ),
     latePay: pick(pays.filter((p) => !p.ok && p.date && p.date < today)),
     weekPay: pick(pays.filter((p) => !p.ok && p.date && p.date >= today && p.date <= ymdPlus(today, 7))),
@@ -423,17 +433,127 @@ async function appHome(user, mineOnly) {
   };
 }
 
+function isWonDeal(deal) {
+  if (!deal) return false;
+  if (String(deal.stage || '') === '受注') return true;
+  const result = String(deal.result || '').trim();
+  if (BOOT_CATS[result] === '受注') return true;
+  return /受注/.test(result);
+}
+
+async function applyWonCustomerLink(user, dealRow) {
+  if (!dealRow || !dealRow.id || !isWonDeal(dealRow)) return { row: dealRow, notes: [] };
+  const [custsRaw, agenciesRaw, servicesRaw] = await Promise.all([
+    safeSelect('customers', 'select=*&limit=5000'),
+    safeSelect('agencies', 'select=*&limit=5000'),
+    settings.getSetting('services', null),
+  ]);
+  const linked = await linkWonDeal({
+    deal: dealRow,
+    user,
+    custs: rowsToCamel(custsRaw),
+    agencies: rowsToCamel(agenciesRaw),
+    servicesRaw,
+    insertCustomer: async (patch) => {
+      const snake = patchToSnake(patch);
+      snake.updated_at = new Date().toISOString();
+      snake.updated_by = user.name;
+      const rows = await sb.insert('customers', [snake]);
+      return rowToCamel(Array.isArray(rows) ? rows[0] : rows);
+    },
+    updateCustomer: async (name, patch) => {
+      const snake = patchToSnake(patch);
+      snake.updated_at = new Date().toISOString();
+      snake.updated_by = user.name;
+      const rows = await sb.update('customers', `name=eq.${encodeURIComponent(name)}`, snake);
+      return rowToCamel(Array.isArray(rows) ? rows[0] : rows);
+    },
+    updateDeal: async (id, patch) => {
+      const snake = patchToSnake(patch);
+      snake.updated_at = new Date().toISOString();
+      snake.updated_by = user.name;
+      const rows = await sb.update('deals', `id=eq.${encodeURIComponent(id)}`, snake);
+      return rowToCamel(Array.isArray(rows) ? rows[0] : rows);
+    },
+  });
+  let row = dealRow;
+  if (linked.dealPatch && Object.keys(linked.dealPatch).length) {
+    row = Object.assign({}, dealRow, linked.dealPatch);
+  }
+  if (linked.customerName) row = Object.assign({}, row, { customer: linked.customerName });
+  return { row, notes: linked.notes || [] };
+}
+
+async function applyCustCancelNotice(user, before, camel, changes) {
+  const ch = changes || {};
+  const state = String(camel.state || '').trim();
+  const prevState = before ? String(before.state || '').trim() : '';
+  const notes = [];
+  if (state !== '解約予定') return { row: camel, notes };
+  const start = camel.contract || camel.start;
+  if (!start) {
+    notes.push('解約予定ですが契約日が空のため、契約の終わりを自動計算できません');
+    return { row: camel, notes };
+  }
+  const today = todayYmd();
+  const notice = camel.notice || today;
+  const end = contractTerms.cancelEndFor(start, notice);
+  const patch = {};
+  if (!camel.notice) patch.notice = notice;
+  if (end) {
+    const endYmd = contractTerms.fmtYmd(end);
+    if (String(camel.end || '') !== endYmd) patch.end = endYmd;
+  }
+  if (!Object.keys(patch).length) {
+    if (prevState !== '解約予定' || ch.state !== undefined) {
+      const dates = contractTerms.cancelDisplayDates(Object.assign({}, camel, patch), today);
+      notes.push(
+        '解約予定：最終サービス日 ' +
+          (dates.lastServiceDate || '（未定）') +
+          '／最終支払日 ' +
+          (dates.finalPaymentDate || '（未定）')
+      );
+    }
+    return { row: camel, notes };
+  }
+  const snake = patchToSnake(patch);
+  snake.updated_at = new Date().toISOString();
+  snake.updated_by = user.name;
+  const rows = await sb.update('customers', `name=eq.${encodeURIComponent(camel.name)}`, snake);
+  const row = rowToCamel(Array.isArray(rows) ? rows[0] : rows) || Object.assign({}, camel, patch);
+  const dates = contractTerms.cancelDisplayDates(row, today);
+  notes.push(
+    '解約予定：申し出 ' +
+      (row.notice || notice) +
+      ' → 最終サービス日 ' +
+      (dates.lastServiceDate || '（未定）') +
+      '／最終支払日 ' +
+      (dates.finalPaymentDate || '（未定）')
+  );
+  return { row, notes };
+}
+
 async function appSave(user, entity, id, changes) {
   if (entity === 'task') return appTaskSave(user, id, changes);
   const meta = TABLE_OF[entity];
   if (!meta) throw new Error('保存できない表です：' + entity);
   const label = ENTITY_LABEL[entity] || entity;
   const want = String(id == null ? '' : id).trim();
-  const patch = patchToSnake(changes || {});
+  const incoming = Object.assign({}, changes || {});
+  // Normalize hand-created customer names (様 / 2nd-contract suffix) like GAS crmNewCustomerName_
+  if (entity === 'cust' && !want && incoming.name) {
+    const raw = String(incoming.name).trim();
+    const m = raw.match(/^(.*?)\s*[（(]([^（）()]*)[）)]\s*$/);
+    const base = dealCustomerName(m ? m[1] : raw);
+    const tail = m ? String(m[2]).normalize('NFKC').replace(/[\s　]/g, '') : '';
+    if (base) incoming.name = tail ? base + '（' + tail + '）' : base;
+  }
+  const patch = patchToSnake(incoming);
   patch.updated_at = new Date().toISOString();
   patch.updated_by = user.name;
   if (entity === 'deal' && !want && !patch.stage) patch.stage = 'リード';
   if (entity === 'deal' && !want && !patch.lead_date) patch.lead_date = todayYmd();
+  if (entity === 'cust' && !want && !patch.state) patch.state = '契約中';
 
   if (want) {
     let before = null;
@@ -450,12 +570,23 @@ async function appSave(user, entity, id, changes) {
     );
     const row = Array.isArray(rows) ? rows[0] : rows;
     if (!row) throw new Error('見つかりません：' + want);
-    const camel = rowToCamel(row);
-    const items = historyDiffItems(before, changes || {});
+    let camel = rowToCamel(row);
+    const items = historyDiffItems(before, incoming);
     if (items.length) {
       await settings.logHistory(user.name, label + 'を直した', historyTarget(entity, camel, want), items);
     }
-    return { row: camel, notes: ['更新（supabase）'] };
+    const notes = ['更新（supabase）'];
+    if (entity === 'deal' && isWonDeal(camel)) {
+      const linked = await applyWonCustomerLink(user, camel);
+      camel = linked.row;
+      notes.push.apply(notes, linked.notes);
+    }
+    if (entity === 'cust') {
+      const cancel = await applyCustCancelNotice(user, before, camel, incoming);
+      camel = cancel.row;
+      notes.push.apply(notes, cancel.notes);
+    }
+    return { row: camel, notes };
   }
 
   if (meta.idKey === 'id' && !patch.id) {
@@ -468,14 +599,26 @@ async function appSave(user, entity, id, changes) {
   if (meta.idKey === 'name' && !patch.name) throw new Error('名前がありません');
 
   const rows = await sb.insert(meta.table, [patch]);
-  const camel = rowToCamel(Array.isArray(rows) ? rows[0] : rows);
+  let camel = rowToCamel(Array.isArray(rows) ? rows[0] : rows);
   await settings.logHistory(
     user.name,
     label + 'を作った',
     historyTarget(entity, camel, camel && camel.id),
-    historyDiffItems({}, changes || {})
+    historyDiffItems({}, incoming)
   );
-  return { row: camel, notes: ['新規（supabase）'] };
+  const notes = ['新規（supabase）'];
+  if (entity === 'deal' && isWonDeal(camel)) {
+    const linked = await applyWonCustomerLink(user, camel);
+    camel = linked.row;
+    notes.push.apply(notes, linked.notes);
+  }
+  if (entity === 'cust') {
+    const cancel = await applyCustCancelNotice(user, null, camel, incoming);
+    camel = cancel.row;
+    notes.push.apply(notes, cancel.notes);
+    notes.push('顧客フォルダの自動作成はまだ新CRM側で未接続です（Drive連携待ち）');
+  }
+  return { row: camel, notes };
 }
 
 async function appDelete(user, entity, id) {
@@ -761,25 +904,34 @@ async function appPayAdd(user, pay) {
   if (!amount) throw new Error('金額を入れてください');
   const key = 'M' + crypto.randomBytes(6).toString('hex');
   const customer = String((pay && pay.customer) || '');
-  await sb.insert('payments', [
-    {
-      pay_key: key,
-      customer,
-      method: String((pay && pay.method) || ''),
-      amount,
-      charge_date: date,
-      due_date: date,
-      paid_at: null,
-      status: 'open',
-      memo: String((pay && pay.memo) || ''),
-      updated_at: new Date().toISOString(),
-      updated_by: user.name,
-    },
-  ]);
+  const kindRaw = String((pay && pay.kind) || '').trim();
+  const kind = kindRaw === '初期費用' || kindRaw === '月額' ? kindRaw : kindRaw || 'スポット';
+  const memoBody = String((pay && pay.memo) || '').trim();
+  // Encode kind in memo so UI can show it even if payments.kind column is absent
+  const memo = memoBody ? '[' + kind + '] ' + memoBody : '[' + kind + ']';
+  const row = {
+    pay_key: key,
+    customer,
+    method: String((pay && pay.method) || ''),
+    amount,
+    charge_date: date,
+    due_date: date,
+    paid_at: null,
+    status: 'open',
+    memo,
+    updated_at: new Date().toISOString(),
+    updated_by: user.name,
+  };
+  try {
+    await sb.insert('payments', [Object.assign({}, row, { kind })]);
+  } catch {
+    await sb.insert('payments', [row]);
+  }
   await settings.logHistory(user.name, '入金を手で足した', customer || key, [
+    { label: '区分', before: '', after: kind },
     { label: '金額', before: '', after: String(amount) },
   ]);
-  return { key };
+  return { key, kind };
 }
 
 async function appPayDelete(user, payKey) {

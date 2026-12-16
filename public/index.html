@@ -852,11 +852,16 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
     if (S.view === 'form' && S.data.form) loadForm(true).catch(() => {});
   }, LIVE_MS);
 
+  // 1件を見分ける値（商談・施策・依頼は ID、顧客・代理店は名前）。ID が空の行は行番号で見分ける
+  function keyOf(kind, r) { const k = kind === 'deal' || kind === 'camp' || kind === 'req' || kind === 'people' || kind === 'card' ? r.id : r.name; return k ? k : '#' + r._row; }
   function upsert(kind, row) {
     if (!row) return;
     const list = S.data[kind];
     if (!list) return;
-    const i = list.findIndex(r => r._row === row._row);
+    // Supabase 行には _row が無い＝キー（id/name）で照合しないと、保存のたびに幽霊の重複行が並ぶ
+    const key = keyOf(kind, row);
+    let i = list.findIndex(r => String(keyOf(kind, r)) === String(key));
+    if (i < 0 && row._row != null) i = list.findIndex(r => r._row === row._row);
     // 施策・代理店の保存の返りには、商談から数えた数（counts・stats）が無い＝読み直すまで前の数を残す（空になって見えないように）
     if (i >= 0 && (kind === 'camp' || kind === 'agency')) ['counts', 'stats'].forEach(k => { if (row[k] === undefined && list[i][k] !== undefined) row[k] = list[i][k]; });
     if (i >= 0) list.splice(i, 1, row); else list.push(row);
@@ -872,8 +877,6 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
     return new Promise(res => { S.confirm = { title: title, message: message || '', ok: okLabel || 'はい', danger: !!danger, res: res }; });
   }
 
-  // 1件を見分ける値（商談・施策・依頼は ID、顧客・代理店は名前）。ID が空の行（シートに手で足した行）は行番号で見分ける
-  function keyOf(kind, r) { const k = kind === 'deal' || kind === 'camp' || kind === 'req' || kind === 'people' || kind === 'card' ? r.id : r.name; return k ? k : '#' + r._row; }
   function findRow(kind, key) { return (S.data[kind] || []).filter(r => String(keyOf(kind, r)) === String(key))[0] || null; }
   function openPanel(kind, key) { S.panel = { kind: kind, key: key, t: Date.now() }; }
   function closePanel() { S.panel = null; }
@@ -1556,7 +1559,7 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
     //   入れるのは5つだけ。ほかは自動で入れる（hidden）。セミナー・交流会＝参加者リスト（people・同日「参加者リストだけ」）／代理店＝商談（1人＝1件）
     person: { title: '参加者を入れる', entity: 'deal', fields: [['company', '会社名', 'text'], ['name', 'お名前（必須・「様」は付けない＝画面で付く）', 'text'], ['title', '役職', 'text'],
       ['background', '事前課題（参加背景）', 'longtext'], ['business', '事業内容', 'text']] },
-    pay: { title: '入金を手で足す（契約に無いスポットの請求など）', fields: [['customer', '顧客', 'cust'], ['date', '入金予定日（必須）', 'date'], ['amount', '金額（税込・必須）', 'yen'], ['method', '支払い方法', 'choice:支払い方法'], ['memo', 'メモ', 'text']] },
+    pay: { title: '入金を手で足す（初期費用・スポット請求など）', fields: [['customer', '顧客', 'cust'], ['kind', '区分（初期費用／月額／スポット）', 'choice:入金区分'], ['date', '入金予定日（必須）', 'date'], ['amount', '金額（税込・必須）', 'yen'], ['method', '支払い方法', 'choice:支払い方法'], ['memo', 'メモ', 'text']] },
     // 【2026-11-19】顧客を手で足す（青柳さん「顧客って増えたら今までの台帳みたいに手で詳細情報入力できる仕様？？」）＝商談の無い契約。
     //   足すと台帳と同じく、依頼フォームの顧客名・顧客フォルダ・契約の終わりが入る。ほかの項目は作ったあとの画面で入れる
     // 【2026-11-23】名刺を手で入れる（写真が無いとき）。お名前か会社名のどちらかがあればよい。
@@ -1565,14 +1568,18 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
       ['email', 'メールアドレス', 'text'], ['phone', '電話', 'text'], ['place', '交換した場所', 'text'], ['owner', '獲得した担当（社内・空なら自分）', 'person']] },
     cust: { title: '顧客を足す（商談の無い契約）', fields: [['name', 'お名前（必須・「様」は自動で付く。同じ人の2つ目の契約は「名前（サービス名）」）', 'text'], ['company', '会社名', 'text'],
       ['service', '契約サービス（空＝Avatifi）', 'choice:サービス'], ['plan', 'プランの本数', 'choice:プランの本数'], ['contract', '契約日', 'date'], ['sales', '担当営業', 'person'],
-      ['cs', 'CS担当（契約のあと・あとで決めてもよい）', 'person'], ['agency', '紹介した代理店（代理店フィーの対象）', 'choice:代理店'], ['source', 'リード元', 'text']] },
+      ['cs', 'CS担当（契約のあと・あとで決めてもよい）', 'person'], ['agency', '紹介した代理店（代理店フィーの対象）', 'choice:代理店'], ['source', 'リード元', 'text'],
+      ['init', '初期費用（税込）', 'yen'], ['initPay', '初期費用の支払い方法', 'choice:支払い方法'], ['fee', '月額（税込）', 'yen'], ['feePay', '月額の支払い方法', 'choice:支払い方法']] },
   };
   const CreateDialog = {
     data() { return { m: {}, busy: false }; },
     computed: { def() { return S.create ? CREATE[S.create.kind] : null; }, custs() { return (S.data.cust || []).map(c => c.name); } },
-    watch: { 'S.create'(v) { if (v) { this.m = Object.assign({ leadOwner: me(), pm: me() }, v.preset || {}); if (v.kind === 'pay') ensure('cust'); } } },
+    watch: { 'S.create'(v) { if (v) { this.m = Object.assign({ leadOwner: me(), pm: me() }, v.kind === 'pay' ? { kind: '初期費用' } : {}, v.preset || {}); if (v.kind === 'pay') ensure('cust'); } } },
     methods: {
-      list(t) { return t === 'person' ? (S.lists['人'] || []) : (t.indexOf('choice:') === 0 ? (S.lists[t.slice(7)] || []) : null); },
+      list(t) {
+        if (t === 'choice:入金区分') return ['初期費用', '月額', 'スポット'];
+        return t === 'person' ? (S.lists['人'] || []) : (t.indexOf('choice:') === 0 ? (S.lists[t.slice(7)] || []) : null);
+      },
       async pickPerson(f) {
         if (this.m[f[0]] !== ADD_PERSON) return;
         this.m[f[0]] = '';
@@ -2376,7 +2383,12 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
           if (x.gform === '共有済') left.push('Googleフォーム未回収');
           if (x.production && !x.avatar && !x.voiceId) left.push('顔と声がまだ');
           if (s.key === 'noContract') left.push('契約日を入れる');
-          return { t1: x.name, t2: [x.service || 'Avatifi', x.planName].filter(Boolean).join('／') + (left.length ? '｜' + left.join('・') : ''), r: s.key === 'canceling' ? '終わり ' + mdy(x.end) : (x.sales || ''), r2: x.state || '' };
+          if (s.key === 'canceling') {
+            const last = x.lastServiceDate || x.end;
+            const pay = x.finalPaymentDate || '';
+            return { t1: x.name, t2: [x.service || 'Avatifi', x.planName].filter(Boolean).join('／') + (left.length ? '｜' + left.join('・') : ''), r: '最終サービス ' + (mdy(last) || '未定'), r2: '最終支払 ' + (mdy(pay) || '未定') };
+          }
+          return { t1: x.name, t2: [x.service || 'Avatifi', x.planName].filter(Boolean).join('／') + (left.length ? '｜' + left.join('・') : ''), r: x.sales || '', r2: x.state || '' };
         }
         if (s.kind === 'pay') return { t1: x.customer, t2: x.kind + (x.n ? ' ' + x.n + '回目' : '') + '／' + (x.method || '支払い方法が空'), r: mdy(x.date), r2: yen(x.amount) };
         return { t1: x.id, t2: x.theme, r: x.status, r2: mdy(x.due) };
@@ -3086,6 +3098,28 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
       noFaceVoice(c) { return noFaceVoice(c); },
       endBad(c) { return endEmpty(c) || endedEarly(c); },
       endedEarly(c) { return endedEarly(c); },
+      // 解約予定：最終支払日＝契約の終わりまでの最後の月額決済日（無ければ契約の終わり）
+      cancelFinalPay(c) {
+        if (!c) return '';
+        if (c.finalPaymentDate) return c.finalPaymentDate;
+        const end = String(c.end || '').slice(0, 10);
+        const first = String(c.firstCharge || c.contract || c.start || '').slice(0, 10);
+        if (!end) return '';
+        if (!first || !(Number(c.fee) > 0)) return end;
+        const addM = (ymd, n) => {
+          const [y, m, d] = ymd.split('-').map(Number);
+          const dt = new Date(y, m - 1 + n, 1);
+          const last = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+          return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(Math.min(d, last)).padStart(2, '0');
+        };
+        let last = '';
+        for (let n = 0; n < 360; n++) {
+          const charge = addM(first, n);
+          if (charge > end) break;
+          last = charge;
+        }
+        return last || end;
+      },
       async onBulkPerson() {
         if (this.bulkPerson !== ADD_PERSON) return;
         this.bulkPerson = '';
@@ -3149,7 +3183,8 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
             <th class="sort" @click="sortBy('name')">顧客名<span class="arrow">{{ arrow('name') }}</span></th><th>サービス・プラン</th>
             <th class="sort" @click="sortBy('state')">契約状態<span class="arrow">{{ arrow('state') }}</span></th>
             <th class="sort" @click="sortBy('contract')">契約日<span class="arrow">{{ arrow('contract') }}</span></th>
-            <th class="sort" @click="sortBy('end')">契約の終わり<span class="arrow">{{ arrow('end') }}</span></th>
+            <th class="sort" @click="sortBy('end')">契約の終わり／最終サービス<span class="arrow">{{ arrow('end') }}</span></th>
+            <th v-if="tab === 'cancel'">最終支払日</th>
             <th class="sort" @click="sortBy('sales')">担当営業<span class="arrow">{{ arrow('sales') }}</span></th>
             <th class="sort" @click="sortBy('cs')">CS担当<span class="arrow">{{ arrow('cs') }}</span></th>
             <th class="num sort" @click="sortBy('fee')">月額<span class="arrow">{{ arrow('fee') }}</span></th><th>月額の支払い方法</th>
@@ -3164,6 +3199,7 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
             <td :class="{latecell: endedEarly(c)}" :title="endedEarly(c) ? '終了なのに契約の終わりがまだ先＝まだ契約が続いている（解約予定の付け間違い）' : null"><prop-field compact :f="['state', '契約状態', 'choice:契約状態']" :value="c.state" @save="(v, res, rej) => saveCell(c, 'state', v, res, rej)"></prop-field></td>
             <td><prop-field compact :f="['contract', '契約日', 'date']" :value="c.contract" @save="(v, res, rej) => saveCell(c, 'contract', v, res, rej)"></prop-field></td>
             <td class="nowrap" :class="{latecell: endBad(c)}" :title="endBad(c) ? (c.end ? '終了なのに契約の終わりがまだ先' : '終了・解約予定なのに契約の終わりが空＝売上にも解約率にも出てこない') : null">{{ c.end ? mdy(c.end) : (endBad(c) ? '空' : '') }}</td>
+            <td class="nowrap" v-if="tab === 'cancel'">{{ mdy(cancelFinalPay(c)) || '—' }}</td>
             <td><prop-field compact :f="['sales', '担当営業', 'person']" :value="c.sales" @save="(v, res, rej) => saveCell(c, 'sales', v, res, rej)"></prop-field></td>
             <td :class="{nobodycell: isLive(c) && !c.cs}"><prop-field compact :f="['cs', 'CS担当', 'person']" :value="c.cs" emptyText="未定" @save="(v, res, rej) => saveCell(c, 'cs', v, res, rej)"></prop-field></td>
             <td class="num"><prop-field compact :f="['fee', '月額（税込）', 'yen']" :value="c.fee" @save="(v, res, rej) => saveCell(c, 'fee', v, res, rej)"></prop-field></td>
@@ -4436,15 +4472,15 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
     data() { return { k: '' }; },
     // 【2026-11-20】Apps Script の外に置いたのに、つなぎ先が入っていない（画面.html をそのまま置いた）
     computed: { noApi() { return !inGas() && !API_URL; } },
-    methods: { go() { const v = this.k.trim(); if (v.length < 20) { toast('合言葉が短すぎます。リンクの #k= のうしろを全部貼ってください', 'error'); return; } lsSet(v); this.$root.boot(); } },
+    methods: { go() { const v = this.k.trim(); if (v.length < 20) { toast('合言葉が短すぎます。専用リンクの #k= のうしろを全部貼ってください', 'error'); return; } lsSet(v); this.$root.boot(); } },
     template: `
       <div class="card login">
         <h1>Avatifi 管理</h1>
         <div class="note warn" v-if="noApi">この画面には、つなぎ先（Apps Script のウェブアプリの URL）が入っていないので開けません。
           Netlify などに置くときは、<b>依頼管理/Netlify用の画面を作る.js</b> で作った index.html だけを置いてください。</div>
-        <p>このシステムは、青柳さんから届いた<b>自分専用のリンク</b>から開きます。リンクから開くと、この端末に合言葉が覚えられ、次からはこのページだけで開けます。</p>
-        <p style="font-size:13px">リンクが開けないときは、リンクの <code>#k=</code> のうしろ（64文字）をここに貼ってください。</p>
-        <input class="f" v-model="k" placeholder="合言葉" @keyup.enter="go" aria-label="合言葉">
+        <p>新しいCRMは <b>https://avatifi.vercel.app/</b> です。青柳さん／運用から届いた<b>自分専用のリンク</b>（<code>#k=…</code> 付き）から開いてください。古い Netlify のリンクは使えません。</p>
+        <p style="font-size:13px">リンクが開けないときは、専用リンクの <code>#k=</code> のうしろ（長い英数字）をここに全部貼ってください。途中までだと「合言葉」と聞かれます。</p>
+        <input class="f" v-model="k" placeholder="専用リンクの #k= のうしろを貼る" @keyup.enter="go" aria-label="合言葉">
         <button class="btn primary" @click="go">開く</button>
       </div>`,
   };
@@ -4517,6 +4553,9 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
         if (fromHash) { k = fromHash; lsSet(k); clearHash(); }
         if (!k) { S.view = 'login'; return; }
         S.key = k;
+        // すでに開いている画面があるときは、再ログイン／#k= 更新後もホームへ飛ばさない
+        const keepView = S.booted && S.view && S.view !== 'login' && S.view !== 'boot';
+        const prevView = keepView ? S.view : '';
         try {
           const b = await run('appBoot');
           // 【2026-11-20】青柳さん「経路じゃなくてリード元って言葉にして」＝画面に出す項目名だけ言い換える（台帳の見出し・設定の名前「経路」は変えない）
@@ -4525,7 +4564,7 @@ table.weekm tbody th{background:var(--surface-2);text-align:left;padding:8px 12p
           S.formLink = b.formLink; S.ledgerUrl = b.ledgerUrl; S.options = b.options;
           // 【2026-11-19】「制作」だけの人は 制作（依頼）から開き、依頼だけ読む
           if (b.user && b.user.prodOnly) { S.view = 'req'; S.booted = true; ensure('req').catch(() => {}); return; }
-          S.view = 'home'; S.booted = true;
+          S.view = prevView || 'home'; S.booted = true;
           ['cust', 'deal', 'camp', 'agency'].forEach(x => ensure(x).catch(() => {}));
         } catch (e) { S.view = 'login'; }
       },

@@ -54,10 +54,17 @@ function paymentToUi(row) {
   const c = rowToCamel(row);
   const key = c.payKey || c.key || '';
   const status = String(c.status || '').toLowerCase();
+  let kind = c.kind || '';
+  let memo = c.memo || '';
+  const tagged = String(memo).match(/^\[(初期費用|月額|スポット|手で足した入金)\]\s*/);
+  if (tagged) {
+    if (!kind) kind = tagged[1];
+    memo = String(memo).slice(tagged[0].length);
+  }
   return {
     key,
     customer: c.customer || '',
-    kind: c.kind || '',
+    kind: kind || '',
     n: c.n == null ? '' : c.n,
     date: c.dueDate || c.date || c.chargeDate || '',
     amount: c.amount == null ? '' : Number(c.amount),
@@ -65,7 +72,7 @@ function paymentToUi(row) {
     ok: status === 'ok' || status === 'paid' || status === 'confirmed' || c.ok === true,
     ng: status === 'ng' || c.ng === true,
     actual: c.paidAt || c.actual || '',
-    memo: c.memo || '',
+    memo,
     moved: c.dueOverride || c.moved || '',
   };
 }
